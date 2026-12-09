@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Bundle
+import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,6 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,11 +77,39 @@ fun Screen() {
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var text by remember { mutableStateOf("") }
     var dotCount by remember { mutableIntStateOf(0) }
-    var invert by remember { mutableStateOf(false) }
+    val invert by remember { mutableStateOf(false) }
+    var ttsEnabled by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
 
+    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
+
+    DisposableEffect(ctx) {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(ctx) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                engine?.language = Locale("pl", "PL")
+                tts = engine
+            }
+        }
+        onDispose {
+            engine?.stop()
+            engine?.shutdown()
+        }
+    }
+
+    fun announce(message: String) {
+        if (!ttsEnabled) return
+        tts?.let { engine ->
+            if (engine.isSpeaking) {
+                engine.stop()
+            }
+            engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, "BrailleTTS_Announce")
+        }
+    }
+
     fun resetState() {
+        tts?.stop()
         bitmap = null
         lastUri = null
         cameraUri = null
@@ -90,6 +120,7 @@ fun Screen() {
     }
 
     fun process(uri: Uri) {
+        tts?.stop()
         lastUri = uri
         copied = false
         scope.launch {
@@ -102,6 +133,14 @@ fun Screen() {
             text = res.text
             dotCount = res.dotCount
             busy = false
+
+            if (ttsEnabled) {
+                if (res.text.isNotEmpty()) {
+                    tts?.speak("Rozpoznano tekst: ${res.text}", TextToSpeech.QUEUE_FLUSH, null, "BrailleTTS")
+                } else {
+                    announce("Nie rozpoznano znaków Braille'a na zdjęciu")
+                }
+            }
         }
     }
 
@@ -138,6 +177,36 @@ fun Screen() {
             verticalArrangement = Arrangement.spacedBy(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Settings Card (Accessible for TTS)
+            ElevatedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Lektor głosowy", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Czytaj przyciski i teksty na głos", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = ttsEnabled,
+                        onCheckedChange = {
+                            ttsEnabled = it
+                            if (it) {
+                                announce("Lektor głosowy włączony")
+                            } else {
+                                tts?.stop()
+                            }
+                        }
+                    )
+                }
+            }
+
             if (lastUri == null) {
                 // Initial / Empty state view
                 Card(
@@ -194,6 +263,7 @@ fun Screen() {
                         ) {
                             Button(
                                 onClick = {
+                                    announce("Zrób zdjęcie aparatem")
                                     val f = File(ctx.cacheDir, "photo.jpg")
                                     val u = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
                                     cameraUri = u
@@ -209,6 +279,7 @@ fun Screen() {
 
                             OutlinedButton(
                                 onClick = {
+                                    announce("Wybierz zdjęcie z galerii")
                                     picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 },
                                 modifier = Modifier
@@ -279,7 +350,7 @@ fun Screen() {
                         ) {
                             if (!busy) {
                                 AssistChip(
-                                    onClick = { },
+                                    onClick = { announce("Wykryto kropek: $dotCount") },
                                     label = { Text("Wykryte kropki: $dotCount", fontSize = 15.sp, fontWeight = FontWeight.Medium) }
                                 )
                             } else {
@@ -302,32 +373,6 @@ fun Screen() {
                             .height(6.dp)
                             .clip(RoundedCornerShape(4.dp))
                     )
-                }
-
-                // Contrast / Inversion control card
-                ElevatedCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Jasne kropki na ciemnym tle", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Włącz, jeśli zdjęcie ma odwrócone kolory", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = invert,
-                            onCheckedChange = {
-                                invert = it
-                                lastUri?.let(::process)
-                            }
-                        )
-                    }
                 }
 
                 // Results Card
@@ -383,18 +428,21 @@ fun Screen() {
                                         onClick = {
                                             clipboard.setText(AnnotatedString(text))
                                             copied = true
+                                            announce("Skopiowano tekst do schowka")
                                             Toast.makeText(ctx, "Skopiowano do schowka", Toast.LENGTH_SHORT).show()
                                         },
-                                        modifier = Modifier.height(52.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(52.dp),
                                         shape = RoundedCornerShape(12.dp)
                                     ) {
                                         if (copied) {
                                             Icon(
                                                 imageVector = Icons.Default.Check,
                                                 contentDescription = null,
-                                                modifier = Modifier.size(22.dp)
+                                                modifier = Modifier.size(20.dp)
                                             )
-                                            Spacer(Modifier.width(8.dp))
+                                            Spacer(Modifier.width(6.dp))
                                         }
                                         Text(
                                             if (copied) "Skopiowano!" else "Kopiuj tekst",
@@ -405,7 +453,7 @@ fun Screen() {
                                 }
                             } else {
                                 Text(
-                                    text = "Nie rozpoznano znaków – spróbuj wykonać ostrzejsze zdjęcie lub przełącz opcję jasnych kropek wyżej.",
+                                    text = "Nie rozpoznano znaków – spróbuj wykonać ostrzejsze zdjęcie.",
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontSize = 16.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -417,7 +465,10 @@ fun Screen() {
 
                 // Single clean button at bottom to start over / choose new photo
                 OutlinedButton(
-                    onClick = { resetState() },
+                    onClick = {
+                        announce("Wybierz inne zdjęcie")
+                        resetState()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp),
