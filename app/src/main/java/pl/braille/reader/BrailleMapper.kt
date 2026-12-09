@@ -40,12 +40,20 @@ object BrailleMapper {
                         sb.append(if (capital) l.uppercaseChar() else l)
                         number = false
                     } else {
-                        sb.append(punctuation[mask] ?: "�")
+                        val p = punctuation[mask]
+                        if (p != null) {
+                            sb.append(p)
+                        }
+                        // Ignorujemy niezidentyfikowane maseczki kropek (brak znaku '')
                     }
                     capital = false
                 }
             }
         }
-        return sb.toString()
+        val result = sb.toString().replace(Regex(" +"), " ").trim()
+
+        // Pomiń linie, które nie zawierają liter ani cyfr (np. powstawanie przypadkowych kropek ze szumu obrazu)
+        val hasAlphanumeric = result.any { it.isLetterOrDigit() }
+        return if (hasAlphanumeric) result else ""
     }
 }

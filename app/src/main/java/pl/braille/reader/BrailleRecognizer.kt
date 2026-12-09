@@ -9,7 +9,7 @@ data class RecognitionResult(val text: String, val dotCount: Int)
 
 /**
  * Rozpoznawanie Braille'a: (1) adaptacyjny próg, (2) wykrywanie kropek jako
- * spójnych obszarów, (3) odtworzenie siatki znaków z geometrii, (4) tłumaczenie.
+ * spójnych obszarów z filtrowaniem kształtu, (3) odtworzenie siatki znaków z geometrii, (4) tłumaczenie.
  */
 object BrailleRecognizer {
     private class Dot(val x: Double, val y: Double, val area: Int)
@@ -27,7 +27,10 @@ object BrailleRecognizer {
             val top = remaining.first().y
             val lineDots = remaining.filter { it.y <= top + 2.5 * d }
             remaining.removeAll(lineDots.toSet())
-            lines += BrailleMapper.decode(lineToMasks(lineDots, top, d, pitch))
+            val decoded = BrailleMapper.decode(lineToMasks(lineDots, top, d, pitch))
+            if (decoded.isNotBlank()) {
+                lines += decoded
+            }
         }
         return RecognitionResult(lines.joinToString("\n"), dots.size)
     }
@@ -68,9 +71,14 @@ object BrailleRecognizer {
             if (!mask[start] || seen[start]) continue
             var sp = 0; stack[sp++] = start; seen[start] = true
             var area = 0; var sx = 0L; var sy = 0L
+            var minX = w; var maxX = 0; var minY = h; var maxY = 0
             while (sp > 0) {
                 val p = stack[--sp]; val px0 = p % w; val py0 = p / w
                 area++; sx += px0; sy += py0
+                if (px0 < minX) minX = px0
+                if (px0 > maxX) maxX = px0
+                if (py0 < minY) minY = py0
+                if (py0 > maxY) maxY = py0
                 for (dy in -1..1) for (dx in -1..1) {
                     val nx = px0 + dx; val ny = py0 + dy
                     if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue
@@ -78,11 +86,17 @@ object BrailleRecognizer {
                     if (mask[n] && !seen[n]) { seen[n] = true; stack[sp++] = n }
                 }
             }
-            if (area >= 6) blobs += Dot(sx.toDouble() / area, sy.toDouble() / area, area)
+            val bw = maxX - minX + 1
+            val bh = maxY - minY + 1
+            val aspect = bw.toDouble() / bh.toDouble()
+            // Filtrujemy tylko obszary o proporcjach kropki (odrzuca linie, kreski i zwykły tekst drukowany)
+            if (area >= 6 && aspect in 0.35..2.8) {
+                blobs += Dot(sx.toDouble() / area, sy.toDouble() / area, area)
+            }
         }
         if (blobs.isEmpty()) return blobs
         val med = blobs.map { it.area }.sorted()[blobs.size / 2]
-        return blobs.filter { it.area in (med * 0.3).toInt()..(med * 3) }
+        return blobs.filter { it.area in (med * 0.35).toInt()..(med * 2.8).toInt() }
     }
 
     private fun medianNearestDistance(dots: List<Dot>): Double {

@@ -6,24 +6,40 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
@@ -34,79 +50,388 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { Screen() } } }
-    }
-}
-
-@Composable
-fun Screen() {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
-    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var lastUri by remember { mutableStateOf<Uri?>(null) }
-    var cameraUri by remember { mutableStateOf<Uri?>(null) }
-    var text by remember { mutableStateOf("") }
-    var info by remember { mutableStateOf("") }
-    var invert by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-
-    fun process(uri: Uri) {
-        lastUri = uri
-        scope.launch {
-            busy = true
-            val (bmp, res) = withContext(Dispatchers.Default) {
-                val b = loadBitmap(ctx, uri); b to BrailleRecognizer.recognize(b, invert)
-            }
-            bitmap = bmp; text = res.text
-            info = "Wykryte kropki: ${res.dotCount}"
-            busy = false
-        }
-    }
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(::process) }
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (ok) cameraUri?.let(::process)
-    }
-
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("Czytnik alfabetu Braille'a", style = MaterialTheme.typography.headlineSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                val f = File(ctx.cacheDir, "photo.jpg")
-                val u = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
-                cameraUri = u; camera.launch(u)
-            }) { Text("Zrób zdjęcie") }
-            OutlinedButton(onClick = {
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }) { Text("Z galerii") }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(checked = invert, onCheckedChange = { invert = it; lastUri?.let(::process) })
-            Spacer(Modifier.width(8.dp))
-            Text("Jasne kropki na ciemnym tle")
-        }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        bitmap?.let {
-            Image(it.asImageBitmap(), contentDescription = "Wybrany obraz",
-                modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp))
-        }
-        if (info.isNotEmpty()) Text(info, style = MaterialTheme.typography.bodySmall)
-        if (lastUri != null && !busy) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Text("Rozpoznany tekst", style = MaterialTheme.typography.labelLarge)
-                    Text(text.ifEmpty { "Nie rozpoznano znaków – spróbuj ostrzejsze zdjęcie lub przełącznik powyżej." },
-                        style = MaterialTheme.typography.titleMedium)
-                    if (text.isNotEmpty()) TextButton(onClick = { clipboard.setText(AnnotatedString(text)) }) { Text("Kopiuj") }
+        setContent {
+            MaterialTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    Screen()
                 }
             }
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Screen() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+
+    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var lastUri by remember { mutableStateOf<Uri?>(null) }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    var text by remember { mutableStateOf("") }
+    var dotCount by remember { mutableIntStateOf(0) }
+    var invert by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+
+    fun resetState() {
+        bitmap = null
+        lastUri = null
+        cameraUri = null
+        text = ""
+        dotCount = 0
+        busy = false
+        copied = false
+    }
+
+    fun process(uri: Uri) {
+        lastUri = uri
+        copied = false
+        scope.launch {
+            busy = true
+            val (bmp, res) = withContext(Dispatchers.Default) {
+                val b = loadBitmap(ctx, uri)
+                b to BrailleRecognizer.recognize(b, invert)
+            }
+            bitmap = bmp
+            text = res.text
+            dotCount = res.dotCount
+            busy = false
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let(::process)
+    }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) cameraUri?.let(::process)
+    }
+
+    Scaffold(
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = {
+                    Text(
+                        "Translator Braille'a",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                )
+            )
+        }
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+                .animateContentSize(),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (lastUri == null) {
+                // Initial / Empty state view
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    ),
+                    shape = RoundedCornerShape(24.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(80.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    "⠃⠗",
+                                    fontSize = 36.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Rozpoznawanie tekstu Braille'a",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Text(
+                            text = "Wybierz plik z galerii lub zrób zdjęcie tekstu zapisanego alfabetem Braille'a, aby go przetłumaczyć.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(Modifier.height(4.dp))
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val f = File(ctx.cacheDir, "photo.jpg")
+                                    val u = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+                                    cameraUri = u
+                                    camera.launch(u)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text("Zrób zdjęcie aparatem", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text("Wybierz zdjęcie z galerii", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                // Information card for tips
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)
+                    ),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            text = "Dla uzyskania najlepszych wyników zadbaj o dobre oświetlenie i ostre zdjęcie strony.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            } else {
+                // Active image state view
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        bitmap?.let { bmp ->
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Wybrany obraz",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 320.dp)
+                                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (!busy) {
+                                AssistChip(
+                                    onClick = { },
+                                    label = { Text("Wykryte kropki: $dotCount", fontSize = 15.sp, fontWeight = FontWeight.Medium) }
+                                )
+                            } else {
+                                Text(
+                                    "Analizowanie obrazu...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (busy) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                }
+
+                // Contrast / Inversion control card
+                ElevatedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Jasne kropki na ciemnym tle", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Włącz, jeśli zdjęcie ma odwrócone kolory", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = invert,
+                            onCheckedChange = {
+                                invert = it
+                                lastUri?.let(::process)
+                            }
+                        )
+                    }
+                }
+
+                // Results Card
+                AnimatedVisibility(
+                    visible = !busy,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        ),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Text(
+                                text = "Rozpoznany tekst",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontSize = 18.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            if (text.isNotEmpty()) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 2.dp
+                                ) {
+                                    Text(
+                                        text = text,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        lineHeight = 34.sp,
+                                        modifier = Modifier.padding(20.dp)
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(text))
+                                            copied = true
+                                            Toast.makeText(ctx, "Skopiowano do schowka", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.height(52.dp),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        if (copied) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                        }
+                                        Text(
+                                            if (copied) "Skopiowano!" else "Kopiuj tekst",
+                                            fontSize = 17.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "Nie rozpoznano znaków – spróbuj wykonać ostrzejsze zdjęcie lub przełącz opcję jasnych kropek wyżej.",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontSize = 16.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Single clean button at bottom to start over / choose new photo
+                OutlinedButton(
+                    onClick = { resetState() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Wybierz inne zdjęcie", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
 
 private fun loadBitmap(ctx: Context, uri: Uri): Bitmap {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
